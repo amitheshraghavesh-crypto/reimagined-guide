@@ -1,0 +1,175 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Hand Tracking Particles</title>
+    <style>
+        body { margin: 0; overflow: hidden; background: #000; }
+        canvas { display: block; }
+        #info {
+            position: absolute;
+            top: 10px; left: 10px;
+            color: white; font-family: sans-serif;
+            pointer-events: none;
+        }
+    </style>
+</head>
+<body>
+    <div id="info">Show your hand to the camera. Pinch to scale.</div>
+    
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/hands/hands.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils/camera_utils.js"></script>
+    
+    <script type="importmap">
+        {
+            "imports": {
+                "three": "https://unpkg.com/three@0.160.0/build/three.module.js"
+            }
+        }
+    </script>
+
+    <script type="module">
+        import * as THREE from 'three';
+
+        // --- 2. Scene & Renderer Setup ---
+        const scene = new THREE.Scene();
+        const camera = new THREE.PerspectiveCamera(75, window.innerWidth / window.innerHeight, 0.1, 1000);
+        const renderer = new THREE.WebGLRenderer({ antialias: true });
+        renderer.setSize(window.innerWidth, window.innerHeight);
+        document.body.appendChild(renderer.domElement);
+
+        camera.position.z = 15;
+
+        // --- 3. Particle System Data ---
+        const particleCount = 5000;
+        const geometry = new THREE.BufferGeometry();
+        const posArray = new Float32Array(particleCount * 3);
+        const targetArray = new Float32Array(particleCount * 3); // For morphing
+        const colors = new Float32Array(particleCount * 3);
+
+        // Initial Random Cloud
+        for (let i = 0; i < particleCount * 3; i++) {
+            posArray[i] = (Math.random() - 0.5) * 20;
+            targetArray[i] = posArray[i];
+            colors[i] = Math.random();
+        }
+
+        geometry.setAttribute('position', new THREE.BufferAttribute(posArray, 3));
+        geometry.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+
+        const material = new THREE.PointsMaterial({
+            size: 0.08,
+            vertexColors: true,
+            transparent: true,
+            blending: THREE.AdditiveBlending
+        });
+
+        const particles = new THREE.Points(geometry, material);
+        scene.add(particles);
+
+        // --- 4. Shape Templates ---
+        const setShape = (type) => {
+            for (let i = 0; i < particleCount; i++) {
+                let x, y, z;
+                const i3 = i * 3;
+                const t = (i / particleCount) * Math.PI * 2;
+
+                if (type === 'heart') {
+                    x = 16 * Math.pow(Math.sin(t), 3);
+                    y = 13 * Math.cos(t) - 5 * Math.cos(2 * t) - 2 * Math.cos(3 * t) - Math.cos(4 * t);
+                    z = (Math.random() - 0.5) * 2;
+                    const s = 0.4; x *= s; y *= s;
+                } else if (type === 'saturn') {
+                    const isRing = Math.random() > 0.4;
+                    if (isRing) {
+                        const r = 8 + Math.random() * 2;
+                        x = Math.cos(t * 10) * r;
+                        z = Math.sin(t * 10) * r;
+                        y = (Math.random() - 0.5) * 1;
+                    } else {
+                        const r = 5;
+                        const phi = Math.acos(-1 + (2 * i) / particleCount);
+                        const theta = Math.sqrt(particleCount * Math.PI) * phi;
+                        x = r * Math.sin(phi) * Math.cos(theta);
+                        y = r * Math.sin(phi) * Math.sin(theta);
+                        z = r * Math.cos(phi);
+                    }
+                } else { // Default: Sphere
+                    const r = 10;
+                    x = (Math.random() - 0.5) * r;
+                    y = (Math.random() - 0.5) * r;
+                    z = (Math.random() - 0.5) * r;
+                }
+
+                targetArray[i3] = x;
+                targetArray[i3 + 1] = y;
+                targetArray[i3 + 2] = z;
+            }
+        };
+
+        // --- 5. MediaPipe Hand Tracking ---
+        const video = document.createElement('video');
+        const hands = new Hands({
+            locateFile: (file) => `https://cdn.jsdelivr.net/npm/@mediapipe/hands/${file}`
+        });
+
+        hands.setOptions({
+            maxNumHands: 1,
+            modelComplexity: 1,
+            minDetectionConfidence: 0.5,
+            minTrackingConfidence: 0.5
+        });
+
+        hands.onResults((results) => {
+            if (results.multiHandLandmarks && results.multiHandLandmarks.length > 0) {
+                const landmarks = results.multiHandLandmarks[0];
+                
+                // Pinch detection for expansion
+                const thumb = landmarks[4];
+                const index = landmarks[8];
+                const dist = Math.hypot(thumb.x - index.x, thumb.y - index.y);
+                
+                particles.scale.setScalar(0.5 + dist * 4);
+                
+                // Change color based on hand position
+                material.color.setHSL(landmarks[0].x, 0.7, 0.6);
+
+                // Switch shapes based on height of hand
+                if (landmarks[0].y < 0.3) setShape('heart');
+                else if (landmarks[0].y > 0.7) setShape('saturn');
+            }
+        });
+
+        const cameraFeed = new Camera(video, {
+            onFrame: async () => { await hands.send({ image: video }); },
+            width: 640, height: 480
+        });
+        cameraFeed.start();
+
+        // --- 6. Animation Loop (with Smooth Morphing) ---
+        function animate() {
+            requestAnimationFrame(animate);
+
+            // Lerp positions (smooth transition)
+            const positions = geometry.attributes.position.array;
+            for (let i = 0; i < positions.length; i++) {
+                positions[i] += (targetArray[i] - positions[i]) * 0.1;
+            }
+            geometry.attributes.position.needsUpdate = true;
+
+            particles.rotation.y += 0.005;
+            renderer.render(scene, camera);
+        }
+
+        animate();
+
+        // Handle Resize
+        window.addEventListener('resize', () => {
+            camera.aspect = window.innerWidth / window.innerHeight;
+            camera.updateProjectionMatrix();
+            renderer.setSize(window.innerWidth, window.innerHeight);
+        });
+    </script>
+</body>
+</html>
